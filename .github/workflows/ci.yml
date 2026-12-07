@@ -1,0 +1,93 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: Lint, types & lockfile
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10
+        with:
+          enable-cache: true
+      - run: uv lock --check
+      - run: uv sync --frozen --extra semantic
+      - run: uv run --no-sync ruff check src tests
+      - run: uv run --no-sync ruff format --check src tests
+      - run: uv run --no-sync mypy
+
+  test:
+    name: Tests (unit + in-process end-to-end)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10
+        with:
+          enable-cache: true
+      - run: uv sync --frozen --extra semantic
+      - run: uv run --no-sync pytest -q --cov=aegis --cov-report=term
+
+  integration:
+    name: Integration (Redis 8 vector sets + Lua, PostgreSQL)
+    runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:8.8.5-alpine
+        ports: ["6379:6379"]
+        options: --health-cmd "redis-cli ping" --health-interval 5s --health-retries 10
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: aegis
+          POSTGRES_PASSWORD: aegis
+          POSTGRES_DB: aegis
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U aegis" --health-interval 5s --health-retries 10
+    env:
+      AEGIS_TEST_REDIS_URL: redis://localhost:6379/15
+      AEGIS_TEST_DATABASE_URL: postgresql+asyncpg://aegis:aegis@localhost:5432/aegis
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10
+        with:
+          enable-cache: true
+      - run: uv sync --frozen
+      - run: uv run --no-sync pytest -q -m integration
+
+  smoke:
+    name: End-to-end smoke (real processes)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10
+        with:
+          enable-cache: true
+      - run: uv sync --frozen
+      - run: make smoke
+
+  docker:
+    name: Docker image
+    runs-on: ubuntu-latest
+    needs: [lint, test]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          push: false
+          tags: aegis-gateway:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

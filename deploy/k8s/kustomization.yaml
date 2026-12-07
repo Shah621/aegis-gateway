@@ -1,0 +1,16 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: aegis
+resources:
+  - namespace.yaml
+  - gateway.yaml
+configMapGenerator:
+  - name: aegis-config
+    files:
+      - gateway.yaml=gateway-config.yaml
+# Secrets (create them out-of-band, e.g. with External Secrets / sealed-secrets):
+#   kubectl -n aegis create secret generic aegis-secrets \
+#     --from-literal=AEGIS_KEY_PEPPER=... --from-literal=AEGIS_ADMIN_API_KEY=... \
+#     --from-literal=AEGIS_DATABASE_URL=postgresql+asyncpg://... --from-literal=AEGIS_REDIS_URL=redis://... \
+#     --from-literal=ANTHROPIC_API_KEY=... --from-literal=OPENAI_API_KEY=...
+# With the Prometheus Operator, also apply servicemonitor.yaml.

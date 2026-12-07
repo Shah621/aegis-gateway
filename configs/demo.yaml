@@ -1,0 +1,67 @@
+# Offline demo: two simulated "vendors" behind the built-in mock provider - no API keys needed.
+# Exercises routing (latency-aware, failover, hedging), caching, guardrails, limits and budgets.
+#   make dev            # gateway on :8080 with this file
+#   curl localhost:8080/v1/chat/completions -H "Authorization: Bearer $KEY" \
+#        -d '{"model": "smart", "messages": [{"role": "user", "content": "hello"}]}'
+# Directives in the prompt drive failures: [mock:error:503], [mock:delay:800], [mock:tokens:5], [mock:tool].
+
+providers:
+  vendor-a:
+    type: mock
+    mock: {ttft_ms: 40, itl_ms: 4, output_tokens: 32}
+  vendor-b:
+    type: mock
+    mock: {ttft_ms: 120, itl_ms: 6, output_tokens: 32}
+  flaky:
+    type: mock
+    mock: {ttft_ms: 30, itl_ms: 3, output_tokens: 32, error_rate: 0.3, error_status: 503}
+
+models:
+  - name: smart
+    aliases: [gpt-4o, claude-opus-5-5]   # clients can keep their usual model names
+    strategy: least-latency
+    deployments:
+      - {provider: vendor-a, model: mock-large, id: vendor-a/large}
+      - {provider: vendor-b, model: mock-large, id: vendor-b/large}
+    fallbacks: [fast]
+    retries: 2
+    timeout_s: 60
+    ttft_timeout_s: 10
+    hedge_after_ms: 300
+    semantic_cache: true
+
+  - name: fast
+    strategy: weighted
+    deployments:
+      - {provider: flaky, model: mock-small, id: flaky/small, weight: 3}
+      - {provider: vendor-b, model: mock-small, id: vendor-b/small, weight: 1}
+    retries: 3
+
+  - name: embed
+    mode: embeddings
+    deployments:
+      - {provider: vendor-a, model: mock-embed, id: vendor-a/embed}
+
+pricing:   # USD per million tokens (illustrative for the mock deployments)
+  vendor-a/large: {input: 3.0, output: 15.0}
+  vendor-b/large: {input: 2.5, output: 12.0}
+  flaky/small: {input: 0.2, output: 0.8}
+  vendor-b/small: {input: 0.25, output: 1.0}
+  vendor-a/embed: {input: 0.02, output: 0.0}
+
+cache:
+  exact: {enabled: true, mode: deterministic, ttl_s: 3600}
+  semantic:
+    enabled: true
+    threshold: 0.9
+    ttl_s: 86400
+    embedder: {type: hashing, dimensions: 512}   # dependency-free; use model2vec for real paraphrase matching
+
+guardrails:
+  pii: {mode: pseudonymize, scan_output: true}
+  injection: {mode: block, threshold: 0.75}
+  max_input_tokens: 100000
+
+limits:
+  default_key_rpm: 600
+  default_key_tpm: 2000000

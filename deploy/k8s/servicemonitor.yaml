@@ -1,0 +1,11 @@
+# Optional (Prometheus Operator): kubectl apply -f deploy/k8s/servicemonitor.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: aegis-gateway
+  namespace: aegis
+spec:
+  selector:
+    matchLabels: {app.kubernetes.io/name: aegis-gateway}
+  endpoints:
+    - {port: http, path: /metrics, interval: 15s}

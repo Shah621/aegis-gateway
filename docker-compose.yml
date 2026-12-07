@@ -1,0 +1,115 @@
+# Full stack: gateway + Redis 8 (limits, caches, vector sets) + PostgreSQL (keys, usage ledger)
+# + a mock LLM upstream + Prometheus + Grafana.
+#   docker compose up -d --build                         # offline demo (configs/demo.yaml)
+#   docker compose --profile observability up -d         # + OpenTelemetry collector + Jaeger (traces)
+#   docker compose --profile loadtest run --rm k6        # load test against the gateway
+# Gateway http://localhost:8080   Grafana http://localhost:3000   Prometheus :9090   Jaeger :16686
+# Real providers: AEGIS_CONFIG_PATH=/app/configs/gateway.yaml plus ANTHROPIC_API_KEY / OPENAI_API_KEY in .env.
+name: aegis
+
+services:
+  gateway:
+    build: .
+    image: aegis-gateway:latest
+    depends_on:
+      redis: {condition: service_healthy}
+      postgres: {condition: service_healthy}
+      mock-upstream: {condition: service_started}
+    environment:
+      AEGIS_ENVIRONMENT: ${AEGIS_ENVIRONMENT:-dev}
+      AEGIS_CONFIG_PATH: ${AEGIS_CONFIG_PATH:-/app/configs/demo.yaml}
+      AEGIS_DATABASE_URL: postgresql+asyncpg://aegis:aegis@postgres:5432/aegis
+      AEGIS_REDIS_URL: redis://redis:6379/0
+      AEGIS_BOOTSTRAP_API_KEY: ${AEGIS_BOOTSTRAP_API_KEY:-ag-dev-demo0000000000000000000000000000000000}
+      AEGIS_ADMIN_API_KEY: ${AEGIS_ADMIN_API_KEY:-admin-demo-token}
+      AEGIS_KEY_PEPPER: ${AEGIS_KEY_PEPPER:-demo-pepper-change-me}
+      AEGIS_OTEL_ENABLED: ${AEGIS_OTEL_ENABLED:-false}
+      AEGIS_OTEL_ENDPOINT: http://otel-collector:4318
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      LOCAL_LLM_BASE_URL: http://mock-upstream:9000/v1
+    command: ["serve", "--host", "0.0.0.0", "--port", "8080", "--workers", "2"]
+    ports: ["8080:8080"]
+    volumes:
+      - ./configs:/app/configs:ro   # edit the YAML on the host: the gateway hot-reloads it
+      - hf-cache:/app/.cache
+    restart: unless-stopped
+
+  mock-upstream:
+    image: aegis-gateway:latest
+    command: ["mock-server", "--host", "0.0.0.0", "--port", "9000", "--ttft-ms", "80", "--itl-ms", "8", "--tokens", "64"]
+    restart: unless-stopped
+
+  redis:
+    image: redis:8.8.5-alpine
+    command: ["redis-server", "--maxmemory", "512mb", "--maxmemory-policy", "allkeys-lru", "--save", ""]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      retries: 10
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: aegis
+      POSTGRES_PASSWORD: aegis
+      POSTGRES_DB: aegis
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U aegis"]
+      interval: 5s
+      retries: 10
+    restart: unless-stopped
+
+  prometheus:
+    image: prom/prometheus:v3.16.0
+    command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.retention.time=7d"]
+    volumes:
+      - ./deploy/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./deploy/prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
+    ports: ["9090:9090"]
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:13.0.14
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+    volumes:
+      - ./deploy/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./deploy/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports: ["3000:3000"]
+    depends_on: [prometheus]
+    restart: unless-stopped
+
+  otel-collector:
+    profiles: [observability]
+    image: otel/opentelemetry-collector-contrib:0.166.0
+    command: ["--config=/etc/otel/collector.yaml"]
+    volumes:
+      - ./deploy/otel/collector.yaml:/etc/otel/collector.yaml:ro
+    depends_on: [jaeger]
+
+  jaeger:
+    profiles: [observability]
+    image: jaegertracing/jaeger:2.23.0
+    ports: ["16686:16686"]
+
+  k6:
+    profiles: [loadtest]
+    image: grafana/k6:2.4.0
+    environment:
+      GATEWAY_URL: http://gateway:8080
+      API_KEY: ${AEGIS_BOOTSTRAP_API_KEY:-ag-dev-demo0000000000000000000000000000000000}
+      MODEL: ${LOADTEST_MODEL:-smart}
+    volumes:
+      - ./loadtest:/scripts:ro
+    command: ["run", "/scripts/chat.js"]
+    depends_on: [gateway]
+
+volumes:
+  pg-data:
+  hf-cache:

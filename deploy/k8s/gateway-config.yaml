@@ -1,0 +1,76 @@
+# Kubernetes copy of configs/gateway.yaml (kustomize only reads files below its own directory).
+# Mounted from the aegis-config ConfigMap; the gateway hot-reloads it when the ConfigMap changes.
+
+providers:
+  anthropic:
+    type: anthropic
+    api_key: ${ANTHROPIC_API_KEY}
+    timeout_s: 600
+  openai:
+    type: openai
+    base_url: https://api.openai.com/v1
+    api_key: ${OPENAI_API_KEY}
+  azure-openai:                      # Azure OpenAI v1 API
+    type: openai
+    base_url: ${AZURE_OPENAI_BASE_URL:-https://example-resource.openai.azure.com/openai/v1}
+    api_key: ${AZURE_OPENAI_API_KEY}
+    api_key_header: api-key
+  local-vllm:                        # any OpenAI-compatible server (vLLM, SGLang, TGI, tachyon-serve, Ollama)
+    type: openai
+    base_url: ${LOCAL_LLM_BASE_URL:-http://localhost:8001/v1}
+    timeout_s: 300
+
+models:
+  - name: claude-opus-5-5
+    deployments:
+      - provider: anthropic
+        model: claude-opus-5-5
+        refusal_fallback: auto       # Anthropic server-side refusal fallback where supported
+    fallbacks: [claude-sonnet-5-5]
+    timeout_s: 900
+    ttft_timeout_s: 120
+
+  - name: claude-sonnet-5-5
+    deployments:
+      - {provider: anthropic, model: claude-sonnet-5-5}
+    ttft_timeout_s: 60
+
+  - name: claude-haiku-5-5
+    deployments:
+      - {provider: anthropic, model: claude-haiku-5-5}
+
+  - name: gpt-primary                # set the OpenAI/Azure model ids your account has access to
+    strategy: priority
+    deployments:
+      - {provider: openai, model: "${OPENAI_MODEL:-gpt-5}", priority: 0}
+      - {provider: azure-openai, model: "${AZURE_OPENAI_DEPLOYMENT:-gpt-5}", priority: 1}
+    fallbacks: [claude-sonnet-5-5]
+
+  - name: local
+    deployments:
+      - {provider: local-vllm, model: "${LOCAL_LLM_MODEL:-Qwen/Qwen3-0.6B}"}
+    retries: 1
+
+  - name: embeddings
+    mode: embeddings
+    deployments:
+      - {provider: openai, model: text-embedding-3-small}
+
+# Built-in prices cover first-party Anthropic models. Add your contract prices for everything else
+# (USD per million tokens), keyed by deployment id ("provider/model") or model id.
+pricing: {}
+
+cache:
+  exact: {enabled: true, mode: deterministic, ttl_s: 3600}
+  semantic:
+    enabled: false
+    threshold: 0.95
+    embedder: {type: model2vec, model: minishlab/potion-base-8M}
+
+guardrails:
+  pii: {mode: "off", scan_output: true}   # log | redact | pseudonymize | block
+  injection: {mode: flag, threshold: 0.75}
+
+limits:
+  default_key_rpm: 600
+  default_max_output_tokens: 4096
